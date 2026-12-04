@@ -1,0 +1,37 @@
+# Python
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+
+# Secrets and device certificates: never commit
+.env
+.env.*
+*.pem
+*.key
+*.crt
+.aws/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# Web
+node_modules/
+web/dist/
+
+# Local experiment output
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Copyrighted papers: kept locally, not published
+docs/references/*.pdf
+
+# Private working notes
+PLAN.md
+CLAUDE.local.md
