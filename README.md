@@ -39,3 +39,7 @@ uv run pytest
 ## Credit
 
 The modeling approach follows Alabi et al. (2026), with [code and data](https://github.com/cryogars/density-models) released under the MIT license. See [docs/references](docs/references/README.md).
+
+## License
+
+[MIT](LICENSE). Third-party code and data keep their own licenses.

@@ -1566,30 +1566,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sortedcontainers"
-version = "2.4.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e8/c4/ba2f8066cceb6f23394729afe52f3bf7adec04bf9ed2c820b39e19299111/sortedcontainers-2.4.0.tar.gz", hash = "sha256:25caa5a06cc30b6b83d11423433f65d1f9d76c4c6a0c90e3379eaa43b9bfdb88", size = 30594, upload-time = "2021-05-16T22:03:42.897Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/46/9cb0e58b2deb7f82b84065f37f3bffeb12413f947f9388e4cac22c4621ce/sortedcontainers-2.4.0-py2.py3-none-any.whl", hash = "sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0", size = 29575, upload-time = "2021-05-16T22:03:41.177Z" },
-]
-
-[[package]]
-name = "sqltrie"
-version = "0.12.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "attrs" },
-    { name = "orjson", marker = "implementation_name == 'cpython'" },
-    { name = "pygtrie" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/88/2fa436e86fa3f8e41f57abb0addcc76e18f8b5bde0b5f7eea97a1a67392f/sqltrie-0.12.0.tar.gz", hash = "sha256:5480decfe75a9f3260f43a52ca69b316122e507338658ad565c0c818aeb734e5", size = 25815, upload-time = "2026-11-27T14:04:17.466Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/35/23ad7bf1cd884456d09c2cfec6cb31863e848634a40b7f7c46aa318fa82a/sqltrie-0.12.0-py3-none-any.whl", hash = "sha256:44a0989280a7ca6e70dabf6450a837c69827b682927f6bd223ce8ba9b3cb7e9c", size = 17282, upload-time = "2026-11-27T14:04:15.781Z" },
-]
-
-[[package]]
-name = "swe-platform"
+name = "snowpack-swe-platform"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
@@ -1621,6 +1598,29 @@ dev = [
     { name = "dvc", extras = ["s3"] },
     { name = "hypothesis" },
     { name = "pytest" },
+]
+
+[[package]]
+name = "sortedcontainers"
+version = "2.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/c4/ba2f8066cceb6f23394729afe52f3bf7adec04bf9ed2c820b39e19299111/sortedcontainers-2.4.0.tar.gz", hash = "sha256:25caa5a06cc30b6b83d11423433f65d1f9d76c4c6a0c90e3379eaa43b9bfdb88", size = 30594, upload-time = "2021-05-16T22:03:42.897Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/32/46/9cb0e58b2deb7f82b84065f37f3bffeb12413f947f9388e4cac22c4621ce/sortedcontainers-2.4.0-py2.py3-none-any.whl", hash = "sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0", size = 29575, upload-time = "2021-05-16T22:03:41.177Z" },
+]
+
+[[package]]
+name = "sqltrie"
+version = "0.12.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "orjson", marker = "implementation_name == 'cpython'" },
+    { name = "pygtrie" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d9/88/2fa436e86fa3f8e41f57abb0addcc76e18f8b5bde0b5f7eea97a1a67392f/sqltrie-0.12.0.tar.gz", hash = "sha256:5480decfe75a9f3260f43a52ca69b316122e507338658ad565c0c818aeb734e5", size = 25815, upload-time = "2026-11-27T14:04:17.466Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c0/35/23ad7bf1cd884456d09c2cfec6cb31863e848634a40b7f7c46aa318fa82a/sqltrie-0.12.0-py3-none-any.whl", hash = "sha256:44a0989280a7ca6e70dabf6450a837c69827b682927f6bd223ce8ba9b3cb7e9c", size = 17282, upload-time = "2026-11-27T14:04:15.781Z" },
 ]
 
 [[package]]
