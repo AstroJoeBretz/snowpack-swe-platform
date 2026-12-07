@@ -5,11 +5,28 @@ Snow-water equivalent (SWE) is the depth of water you would get by melting the s
 **Status:** early setup. Nothing below is built yet unless marked done.
 
 - [x] Project layout and automatic tests
-- [ ] Older formulas scored on SNOTEL data
+- [x] Older formulas scored on SNOTEL data
 - [ ] Simulated sensors sending data to AWS
 - [ ] Machine learning model with error ranges
 - [ ] API and customer dashboard
 - [ ] Automatic retraining and monitoring
+
+## Results so far
+
+Three published formulas, and a guess of the average density, tested on 173 SNOTEL stations that were held out by station. Scores cover the 518,547 test rows (94.6%) where every method gives an answer. RMSE is the typical error; lower is better.
+
+| Method | Density RMSE (g/cm³) | Paper | SWE RMSE (cm) | Paper | SWE within 10% |
+|---|---|---|---|---|---|
+| Average density | 0.089 | 0.089 | 11.0 | 10.0 | 22% |
+| Pistocchi (2016) | 0.098 | 0.096 | 9.6 | 9.6 | 20% |
+| Sturm et al. (2010) | 0.079 | 0.080 | 9.3 | 9.6 | 32% |
+| Jonas et al. (2009) | 0.067 | 0.066 | 7.0 | 6.2 | 40% |
+
+The paper's station lists are not published, so the test stations differ and the scores are close rather than identical. To reproduce:
+
+```powershell
+uv run python -m ml.score_formulas
+```
 
 ## Layout
 
