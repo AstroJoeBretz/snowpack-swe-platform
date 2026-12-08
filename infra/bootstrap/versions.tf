@@ -11,4 +11,11 @@ terraform {
       version = "~> 3.7"
     }
   }
+
+  backend "s3" {
+    bucket       = "snowpack-tfstate-1141db"
+    key          = "bootstrap/terraform.tfstate"
+    region       = "us-east-2"
+    use_lockfile = true
+  }
 }
