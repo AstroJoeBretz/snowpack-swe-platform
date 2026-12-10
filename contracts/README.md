@@ -13,7 +13,7 @@ All fields are required.
 | `schema_version` | integer | | Must be `1`. Any other value is rejected. |
 | `sensor_id` | string | | 1 to 64 characters: letters, digits and hyphens. Example: `sim-001`. |
 | `observed_at` | string | UTC, `YYYY-MM-DDTHH:MM:SSZ` | When the reading was **measured**, not when it was sent. Exactly this format, always ending in `Z`, no fractions of a second, no other time zones. |
-| `depth_cm` | number | centimetres | 0 or more. |
+| `depth_cm` | number | centimetres | 0 to 1500. |
 | `air_temp_c` | number | degrees Celsius | -60 to 50. |
 | `battery_v` | number | volts | 0 to 6. |
 | `rssi_dbm` | integer | dBm (signal strength) | -140 to 0. |
