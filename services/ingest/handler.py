@@ -97,8 +97,24 @@ def check_quality(reading: dict) -> list:
     return problems
 
 
-def predict(reading):
-    """Return density and SWE."""
+def predict(reading: dict) -> dict:
+    """Return density and SWE from checked reading."""
+    observed_date = datetime.strptime(reading["observed_at"], DATE_PATTERN).date()
+    pistocchi_dowy = features.pistocchi_day(observed_date)
+    depth_cm = reading["depth_cm"]
+    density = formulas.pistocchi_density(pistocchi_dowy)
+    if depth_cm < 5:
+        return {
+            "density_g_cm3": density,
+            "swe_cm": None,
+            "status": "too_shallow"
+        }
+    else:
+        return {
+            "density_g_cm3": density,
+            "swe_cm": features.swe_cm(depth_cm, density),
+            "status": "ok"
+        }
 
 
 def store_reading(table, item):

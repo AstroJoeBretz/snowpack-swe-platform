@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 from hypothesis import given, example, strategies as st
 
-from services.ingest.handler import parse_reading, check_quality, REQUIRED_KEYS, SCHEMA_VERSIONS
+from services.ingest.handler import parse_reading, check_quality, predict, REQUIRED_KEYS, SCHEMA_VERSIONS
+from ml.formulas import pistocchi_density
 
 EXAMPLE = Path(__file__).parent.parent / "contracts" / "sensor_reading.example.json"
 
@@ -19,7 +20,7 @@ def example_reading() -> dict:
 
     return data
 
-
+#  Tests for parse_reading()
 @pytest.mark.parametrize(
     "reading", [
         "abc",
@@ -107,6 +108,18 @@ def test_parse_reading_one_field_removed(example_reading, field):
         parse_reading(json.dumps(test_reading))
 
 
+@given(st.text())
+@example("")
+@example('{"key": "value"}')
+@example("[]")
+def test_parse_reading_any_text(text: str):
+    try:
+        result = parse_reading(text)
+    except ValueError:
+        return
+    assert isinstance(result, dict)
+
+#  Tests for check_quality()
 def test_check_quality_within_range(example_reading):
     assert check_quality(example_reading) == []
 
@@ -144,14 +157,32 @@ def test_check_quality_outside_range(example_reading, mods):
     results = check_quality(example_reading | mods)
     assert results == list(mods.keys())
 
+#  Tests for predict()
+def test_predict_valid_input(example_reading):
+    preds = predict(example_reading)
+    assert preds["density_g_cm3"] == pytest.approx((200 + 38 + 61) * 1e-3)
+    assert preds["swe_cm"] == pytest.approx(preds["density_g_cm3"] * 42.5)
 
-@given(st.text())
-@example("")
-@example('{"key": "value"}')
-@example("[]")
-def test_parse_reading_any_text(text: str):
-    try:
-        result = parse_reading(text)
-    except ValueError:
-        return
-    assert isinstance(result, dict)
+
+@pytest.mark.parametrize(
+    "observed_at, density",
+    [
+        ("2013-01-23T19:00:00Z", (200 + 84 + 61) * 1e-3),
+        ("2014-05-21T19:00:00Z", (200 + 202 + 61) * 1e-3),
+        ("2013-10-01T19:00:00Z", (200 + 335 + 61) * 1e-3),  # October wraps to the end of the year
+    ],
+)
+def test_predict_density_by_date(example_reading, observed_at, density):
+    preds = predict(example_reading | {"observed_at": observed_at})
+    assert preds["density_g_cm3"] == pytest.approx(density)
+
+
+@pytest.mark.parametrize("mods", [{"depth_cm": 4.999}, {"depth_cm": 5}])
+def test_predict_depth_boundary(example_reading, mods):
+    preds = predict(example_reading | mods)
+    if mods["depth_cm"] < 5:
+        assert preds["swe_cm"] is None
+        assert preds["status"] == "too_shallow"
+    else:
+        assert preds["swe_cm"] == pytest.approx(preds["density_g_cm3"] * mods["depth_cm"])
+        assert preds["status"] == "ok"

@@ -1,7 +1,7 @@
 import pytest
 from hypothesis import given, example, strategies as st
 from datetime import date, timedelta
-from ml.features import day_of_water_year, swe_cm
+from ml.features import day_of_water_year, pistocchi_day, swe_cm
 
 
 def test_day_of_water_year():
@@ -12,6 +12,28 @@ def test_day_of_water_year():
     assert day_of_water_year(date(2021, 12, 31)) == 92
     assert day_of_water_year(date(2020, 1, 1)) == 93
     assert day_of_water_year(date(2021, 1, 1)) == 93
+
+
+@pytest.mark.parametrize(
+        "date_str, p_day",
+        [
+            ("2006-11-16", 16),
+            ("2013-01-23", 84),
+            ("2010-03-22", 142),
+            ("2014-05-21", 202),
+            ("2011-03-09", 129),
+            # October wraps to the end of the Pistocchi year
+            ("2013-10-01", 335),
+            ("2006-10-31", 365),
+            ("2012-10-31", 366),  # leap year (Feb 2012)
+            # boundary: Oct 31 is the last day, Nov 1 starts again at 1
+            ("2025-10-31", 365),
+            ("2025-11-01", 1),
+        ]
+)
+def test_pistocchi_day(date_str, p_day):
+    dt_date = date.fromisoformat(date_str)
+    assert pistocchi_day(dt_date) == p_day
 
 
 def test_swe_cm():
