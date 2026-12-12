@@ -1,9 +1,18 @@
 import json
+import logging
+import os
 import re
 import math
 from datetime import datetime
+from decimal import Decimal
+
+from botocore.exceptions import ClientError
 
 from ml import formulas, features
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
 
 # Required keys in sensor reading
 REQUIRED_KEYS = {
@@ -21,6 +30,7 @@ SCHEMA_VERSIONS = [1]
 SENSOR_ID_PATTERN = r"[A-Za-z0-9-]{1,64}"
 # Standard UTC date format pattern
 DATE_PATTERN = "%Y-%m-%dT%H:%M:%SZ"
+
 
 def is_finite_number(val):
     is_finite_int = (
@@ -117,11 +127,79 @@ def predict(reading: dict) -> dict:
         }
 
 
-def store_reading(table, item):
-    """Write reading to DynamoDB table. Return if new or repeat reading."""
+def to_dynamodb(value):
+    """Return a copy of value with every float replaced by Decimal(str(float)), as DynamoDB requires.
+
+    Works through nested dicts and lists. Ints, bools, strings and None are unchanged.
+    """
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {k: to_dynamodb(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [to_dynamodb(v) for v in value]
+    return value
+
+
+def store_reading(table, item: dict) -> bool:
+    """Write item to the DynamoDB table. Return True if it is new, False if a reading
+    with the same sensor_id and observed_at is already stored (a repeat, not an error).
+
+    Any other DynamoDB error is raised so the message is retried.
+    """
+    try:
+        table.put_item(
+            Item=to_dynamodb(item),
+            ConditionExpression="attribute_not_exists(sensor_id)",
+        )
+    except ClientError as err:
+        if err.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
+def process_record(body: str, table) -> bool:
+    """Parse, check, predict and store one message body.
+
+    Return True if the reading is new, False if it repeats one already stored.
+    Raise ValueError for a malformed reading, ClientError for a DynamoDB failure.
+
+    The stored item has status "ok" or "too_shallow" (with a prediction), or "flagged"
+    (no prediction; the out-of-range fields are dropped and the raw body is kept as a string).
+    """
+    reading = parse_reading(body)
+    problem_fields = check_quality(reading)
+    if not problem_fields:
+        item = reading | predict(reading)
+    else:
+        good_fields = {k: v for k, v in reading.items() if k not in problem_fields}
+        item = good_fields | {
+            "status": "flagged",
+            "problem_fields": problem_fields,
+            "raw_body": body,
+        }
+    is_new = store_reading(table, item)
+    if not is_new:
+        logger.info("Repeat reading dropped: %s at %s", item["sensor_id"], item["observed_at"])
+    return is_new
+
+
+def get_table():
+    """Return the readings table named by the TABLE_NAME environment variable."""
+    import boto3
+
+    return boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 
 def handler(event, context):
-    """Loop through records, parse/predict/store readings, report failed messages."""
-
-
+    """Process each SQS record; return the messageIds that failed so only those are retried."""
+    table = get_table()
+    failures = []
+    for record in event["Records"]:
+        try:
+            process_record(record["body"], table)
+        except Exception:
+            logger.exception("Failed to process message %s", record["messageId"])
+            failures.append({"itemIdentifier": record["messageId"]})
+    return {"batchItemFailures": failures}

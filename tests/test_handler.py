@@ -1,13 +1,19 @@
 """Tests for the snowpack readings queue Lambda handler"""
 
 import json
+import logging
 import math
+import sys
+import types
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from botocore.exceptions import ClientError
 from hypothesis import given, example, strategies as st
 
-from services.ingest.handler import parse_reading, check_quality, predict, REQUIRED_KEYS, SCHEMA_VERSIONS
+from services.ingest.handler import parse_reading, check_quality, predict, to_dynamodb, store_reading, REQUIRED_KEYS, SCHEMA_VERSIONS
+from services.ingest import handler as handler_module
 from ml.formulas import pistocchi_density
 
 EXAMPLE = Path(__file__).parent.parent / "contracts" / "sensor_reading.example.json"
@@ -20,7 +26,7 @@ def example_reading() -> dict:
 
     return data
 
-#  Tests for parse_reading()
+
 @pytest.mark.parametrize(
     "reading", [
         "abc",
@@ -119,7 +125,7 @@ def test_parse_reading_any_text(text: str):
         return
     assert isinstance(result, dict)
 
-#  Tests for check_quality()
+
 def test_check_quality_within_range(example_reading):
     assert check_quality(example_reading) == []
 
@@ -157,7 +163,7 @@ def test_check_quality_outside_range(example_reading, mods):
     results = check_quality(example_reading | mods)
     assert results == list(mods.keys())
 
-#  Tests for predict()
+
 def test_predict_valid_input(example_reading):
     preds = predict(example_reading)
     assert preds["density_g_cm3"] == pytest.approx((200 + 38 + 61) * 1e-3)
@@ -186,3 +192,220 @@ def test_predict_depth_boundary(example_reading, mods):
     else:
         assert preds["swe_cm"] == pytest.approx(preds["density_g_cm3"] * mods["depth_cm"])
         assert preds["status"] == "ok"
+
+
+def client_error(code):
+    return ClientError({"Error": {"Code": code, "Message": "test"}}, "PutItem")
+
+
+class FakeTable:
+    """Stands in for a DynamoDB table: remembers items by key and enforces the repeat rule."""
+
+    def __init__(self, error=None):
+        self.items = {}
+        self.calls = []
+        self.error = error
+
+    def put_item(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error:
+            raise self.error
+        item = kwargs["Item"]
+        key = (item["sensor_id"], item["observed_at"])
+        if key in self.items:
+            raise client_error("ConditionalCheckFailedException")
+        self.items[key] = item
+
+
+def has_float(value):
+    if isinstance(value, float):
+        return True
+    if isinstance(value, dict):
+        return any(has_float(v) for v in value.values())
+    if isinstance(value, list):
+        return any(has_float(v) for v in value)
+    return False
+
+
+def test_to_dynamodb_converts_floats_exactly():
+    # Decimal(0.1) would carry binary noise; Decimal(str(0.1)) is exactly 0.1
+    assert to_dynamodb(0.1) == Decimal("0.1")
+    assert to_dynamodb(-6.1) == Decimal("-6.1")
+
+
+def test_to_dynamodb_nested_and_unchanged_values():
+    result = to_dynamodb({"a": 1.5, "b": [2.5, {"c": 3.5}], "d": 7, "e": "x", "f": None, "g": True})
+    assert result == {"a": Decimal("1.5"), "b": [Decimal("2.5"), {"c": Decimal("3.5")}],
+                      "d": 7, "e": "x", "f": None, "g": True}
+    assert type(result["d"]) is int
+    assert result["g"] is True
+
+
+def test_to_dynamodb_does_not_change_input():
+    original = {"a": 1.5, "b": [2.5]}
+    to_dynamodb(original)
+    assert original == {"a": 1.5, "b": [2.5]}
+
+
+@given(st.recursive(
+    st.one_of(st.floats(allow_nan=False, allow_infinity=False), st.integers(), st.text(), st.none()),
+    lambda children: st.lists(children) | st.dictionaries(st.text(), children),
+))
+def test_to_dynamodb_leaves_no_floats(value):
+    assert not has_float(to_dynamodb(value))
+
+
+def test_store_reading_new_reading(example_reading):
+    table = FakeTable()
+    assert store_reading(table, example_reading) is True
+    stored = table.items[("sim-001", "2026-12-08T19:00:00Z")]
+    assert stored["depth_cm"] == Decimal("42.5")
+
+
+def test_store_reading_repeat_is_dropped(example_reading):
+    table = FakeTable()
+    assert store_reading(table, example_reading) is True
+    assert store_reading(table, example_reading) is False
+    assert len(table.items) == 1
+
+
+@pytest.mark.parametrize("mods", [
+    {"observed_at": "2026-12-08T20:00:00Z"},
+    {"sensor_id": "sim-002"},
+])
+def test_store_reading_different_key_is_new(example_reading, mods):
+    table = FakeTable()
+    assert store_reading(table, example_reading) is True
+    assert store_reading(table, example_reading | mods) is True
+    assert len(table.items) == 2
+
+
+def test_store_reading_sends_the_condition(example_reading):
+    # The fake enforces repeats itself, so check the real table would be told to as well.
+    table = FakeTable()
+    store_reading(table, example_reading)
+    assert table.calls[0]["ConditionExpression"] == "attribute_not_exists(sensor_id)"
+
+
+def test_store_reading_sends_no_floats(example_reading):
+    table = FakeTable()
+    store_reading(table, example_reading | {"density_g_cm3": 0.299, "swe_cm": 12.7075})
+    assert not has_float(table.calls[0]["Item"])
+
+
+def test_store_reading_other_errors_are_raised(example_reading):
+    table = FakeTable(error=client_error("ProvisionedThroughputExceededException"))
+    with pytest.raises(ClientError):
+        store_reading(table, example_reading)
+
+
+#  Tests for handler()
+@pytest.fixture
+def table(monkeypatch):
+    fake = FakeTable()
+    monkeypatch.setattr(handler_module, "get_table", lambda: fake)
+    return fake
+
+
+def make_event(*bodies):
+    return {"Records": [{"messageId": f"m{i}", "body": b} for i, b in enumerate(bodies)]}
+
+
+def test_handler_stores_new_reading(table, example_reading):
+    response = handler_module.handler(event=make_event(json.dumps(example_reading)), context=None)
+    assert response["batchItemFailures"] == []
+    assert len(table.items) == 1
+    key = (example_reading["sensor_id"], example_reading["observed_at"])
+    assert table.items[key]["status"] == "ok"
+    assert table.items[key]["density_g_cm3"] == Decimal("0.299")
+
+
+def test_handler_stores_shallow_reading_without_swe(table, example_reading):
+    body = json.dumps(example_reading | {"depth_cm": 2})
+    response = handler_module.handler(make_event(body), None)
+    assert response == {"batchItemFailures": []}
+    item = next(iter(table.items.values()))
+    assert item["status"] == "too_shallow"
+    assert item["swe_cm"] is None
+
+
+@pytest.mark.parametrize("depth", [2000, -3, 10**400])
+def test_handler_stores_flagged_reading_without_prediction(table, example_reading, depth):
+    # 10**400 is too big for DynamoDB, so the bad field must not be sent at all
+    body = json.dumps(example_reading | {"depth_cm": depth})
+    response = handler_module.handler(make_event(body), None)
+    assert response == {"batchItemFailures": []}
+    item = next(iter(table.items.values()))
+    assert item["status"] == "flagged"
+    assert item["problem_fields"] == ["depth_cm"]
+    assert item["raw_body"] == body
+    assert "depth_cm" not in item
+    assert "density_g_cm3" not in item
+    assert "swe_cm" not in item
+    assert item["air_temp_c"] == Decimal(str(example_reading["air_temp_c"]))
+
+
+def test_handler_flagged_keeps_the_other_good_fields(table, example_reading):
+    body = json.dumps(example_reading | {"battery_v": 9})
+    handler_module.handler(make_event(body), None)
+    item = next(iter(table.items.values()))
+    assert item["problem_fields"] == ["battery_v"]
+    assert "battery_v" not in item
+    assert item["depth_cm"] == Decimal(str(example_reading["depth_cm"]))
+
+
+@pytest.mark.parametrize("bad_body", ["not json", "[1, 2]", json.dumps({"sensor_id": "sim-001"})])
+def test_handler_reports_malformed_message_as_failed(table, bad_body):
+    response = handler_module.handler(make_event(bad_body), None)
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
+    assert table.items == {}
+
+
+def test_handler_bad_message_does_not_fail_the_rest(table, example_reading):
+    first = json.dumps(example_reading)
+    third = json.dumps(example_reading | {"sensor_id": "sim-002"})
+    response = handler_module.handler(make_event(first, "not json", third), None)
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m1"}]}
+    assert len(table.items) == 2
+
+
+def test_handler_repeat_is_not_a_failure(table, example_reading, caplog):
+    caplog.set_level(logging.INFO, logger=handler_module.logger.name)
+    body = json.dumps(example_reading)
+    response = handler_module.handler(make_event(body, body), None)
+    assert response == {"batchItemFailures": []}
+    assert len(table.items) == 1
+    assert "Repeat reading dropped" in caplog.text
+
+
+def test_handler_repeat_across_batches_is_dropped(table, example_reading):
+    body = json.dumps(example_reading)
+    handler_module.handler(make_event(body), None)
+    response = handler_module.handler(make_event(body), None)
+    assert response == {"batchItemFailures": []}
+    assert len(table.items) == 1
+
+
+def test_handler_reports_dynamodb_error_as_failed(monkeypatch, example_reading):
+    throttled = FakeTable(error=client_error("ProvisionedThroughputExceededException"))
+    monkeypatch.setattr(handler_module, "get_table", lambda: throttled)
+    response = handler_module.handler(make_event(json.dumps(example_reading)), None)
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
+
+
+def test_handler_empty_batch(table):
+    assert handler_module.handler({"Records": []}, None) == {"batchItemFailures": []}
+
+
+def test_get_table_uses_table_name_env_var(monkeypatch):
+    seen = {}
+
+    class FakeResource:
+        def Table(self, name):
+            seen["name"] = name
+            return "the-table"
+
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(resource=lambda service: FakeResource()))
+    monkeypatch.setenv("TABLE_NAME", "snowpack-readings")
+    assert handler_module.get_table() == "the-table"
+    assert seen["name"] == "snowpack-readings"
