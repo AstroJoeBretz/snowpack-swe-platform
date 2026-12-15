@@ -35,3 +35,4 @@ docs/references/*.pdf
 # Private working notes
 PLAN.md
 CLAUDE.local.md
+build/
