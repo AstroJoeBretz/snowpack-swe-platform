@@ -107,6 +107,13 @@ def check_quality(reading: dict) -> list:
     return problems
 
 
+def check_sender(body: str, sensor_id: str) -> None:
+    """Checks if the reading was sent to the iot topic which matches its sensor_id"""
+    contents = json.loads(body)
+    if contents.get("topic_sensor_id") != sensor_id:
+        raise ValueError(f"Mismatched sensor_id: {sensor_id} and topic_sensor_id: {contents.get("topic_sensor_id")}")
+
+
 def predict(reading: dict) -> dict:
     """Return density and SWE from checked reading."""
     observed_date = datetime.strptime(reading["observed_at"], DATE_PATTERN).date()
@@ -169,6 +176,7 @@ def process_record(body: str, table) -> bool:
     (no prediction; the out-of-range fields are dropped and the raw body is kept as a string).
     """
     reading = parse_reading(body)
+    check_sender(body, reading["sensor_id"])
     problem_fields = check_quality(reading)
     if not problem_fields:
         item = reading | predict(reading)
