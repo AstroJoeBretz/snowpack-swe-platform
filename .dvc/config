@@ -1,2 +1,5 @@
 [core]
     analytics = false
+    remote = storage
+['remote "storage"']
+    url = s3://snowpack-dvc-21c9bd/dvc

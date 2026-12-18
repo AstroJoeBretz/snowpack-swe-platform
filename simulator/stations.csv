@@ -1,0 +1,11 @@
+sensor_id,site,name,latitude,longitude,elevation_m,snow_class
+sim-001,578:MT:SNTL,Lick Creek,45.5041,-110.96625,2091,Alpine
+sim-002,929:MT:SNTL,Sacajawea,45.87395,-110.92783,1996,Alpine
+sim-003,365:MT:SNTL,Brackett Creek,45.89107,-110.93851,2231,Alpine
+sim-004,754:MT:SNTL,Shower Falls,45.40125,-110.95758,2469,Taiga
+sim-005,590:MT:SNTL,Lone Mountain,45.27412,-111.42692,2707,Tundra
+sim-006,651:OR:SNTL,Mt Hood Test Site,45.32097,-121.7158,1637,Maritime
+sim-007,834:CA:SNTL,Truckee #2,39.30087,-120.18407,1984,Ephemeral
+sim-008,738:ID:SNTL,Schweitzer Basin,48.37428,-116.63917,1856,Prairie
+sim-009,505:CO:SNTL,Grizzly Peak,39.64646,-105.8694,3395,Tundra
+sim-010,822:WY:SNTL,Togwotee Pass,43.74902,-110.0578,2920,Taiga

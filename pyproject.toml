@@ -16,8 +16,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "botocore[crt]>=1.43.117",
     "dvc[s3]",
     "hypothesis",
+    "paho-mqtt>=2.2.0",
     "pytest",
 ]
 
