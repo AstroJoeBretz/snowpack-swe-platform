@@ -14,6 +14,10 @@ data "aws_iam_policy_document" "iot_permissions" {
     actions   = ["sqs:SendMessage"]
     resources = [aws_sqs_queue.readings.arn]
   }
+  statement {
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.raw.arn}/*"]
+  }
 }
 
 resource "aws_iam_role" "iot" {
@@ -35,6 +39,20 @@ resource "aws_iot_topic_rule" "iot" {
     queue_url  = aws_sqs_queue.readings.url
     role_arn   = aws_iam_role.iot.arn
     use_base64 = false
+  }
+
+  depends_on = [aws_iam_role_policy.iot]
+}
+
+resource "aws_iot_topic_rule" "iot_s3_copy" {
+  name        = "snowpack_readings_to_s3"
+  enabled     = true
+  sql         = "SELECT * FROM 'snowpack/sensors/+/readings'"
+  sql_version = "2016-03-23"
+  s3 {
+    bucket_name = aws_s3_bucket.raw.bucket
+    key         = "raw/$${topic(3)}/$${parse_time(\"yyyy/MM/dd\", timestamp())}/$${newuuid()}.json"
+    role_arn    = aws_iam_role.iot.arn
   }
 
   depends_on = [aws_iam_role_policy.iot]
