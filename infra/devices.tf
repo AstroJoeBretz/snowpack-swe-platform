@@ -3,7 +3,7 @@ data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
 locals {
-  sensor_ids = toset(["sim-001"])
+  sensor_ids = toset([for row in csvdecode(file("${path.module}/../simulator/stations.csv")) : row.sensor_id])
   region     = data.aws_region.current.region
   account_id = data.aws_caller_identity.current.account_id
   arn_prefix = "arn:aws:iot:${local.region}:${local.account_id}"
