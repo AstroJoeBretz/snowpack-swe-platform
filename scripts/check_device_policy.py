@@ -12,27 +12,24 @@ and an applied Terraform stack. Case 1 writes one test item and deletes it again
 The message rejected in case 4 is retried and ends up in the dead-letter queue
 after about 15 minutes.
 
-Run:  uv run python scripts/check_device_policy.py
+Run from the project root:  uv run python -m scripts.check_device_policy
 """
 
 import json
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import paho.mqtt.client as mqtt
+from simulator.device import Device
 
 ROOT = Path(__file__).resolve().parent.parent
-CERTS = ROOT / "certs"
 TABLE = "snowpack-readings"
 LOG_GROUP = "/aws/lambda/snowpack-ingest"
 SENSOR = "sim-001"
 OTHER_SENSOR = "sim-002"
-TIMEOUT = 10  # seconds to wait for AWS to answer
 ARRIVAL_WAIT = 30  # seconds to wait for a reading to reach DynamoDB
 
 
@@ -84,44 +81,6 @@ def reading(observed_at: str, sensor_id: str = SENSOR, **extra) -> str:
     return json.dumps(example | {"sensor_id": sensor_id, "observed_at": observed_at} | extra)
 
 
-class Device:
-    """One MQTT connection that uses the sensor's certificate."""
-
-    def __init__(self, endpoint: str, client_id: str):
-        self.accepted = False
-        self.answered = threading.Event()  # set on a connect reply or a disconnect
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
-                                  reconnect_on_failure=False)
-        self.client.tls_set(ca_certs=str(CERTS / "AmazonRootCA1.pem"),
-                            certfile=str(CERTS / f"{SENSOR}.pem"),
-                            keyfile=str(CERTS / f"{SENSOR}.key"))
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = lambda *args: self.answered.set()
-        self.client.connect(endpoint, 8883)
-        self.client.loop_start()
-        self.answered.wait(TIMEOUT)
-
-    def _on_connect(self, client, userdata, flags, reason_code, properties):
-        self.accepted = not reason_code.is_failure
-        self.answered.set()
-
-    def publish(self, sensor_id: str, payload: str) -> bool:
-        """Publish and return True only if AWS acknowledged the message (QoS 1)."""
-        info = self.client.publish(f"snowpack/sensors/{sensor_id}/readings", payload, qos=1)
-        deadline = time.monotonic() + TIMEOUT
-        while time.monotonic() < deadline:
-            if info.is_published():
-                return True
-            if not self.client.is_connected():
-                return False  # AWS IoT drops a client that publishes where it may not
-            time.sleep(0.1)
-        return False
-
-    def close(self):
-        self.client.disconnect()
-        self.client.loop_stop()
-
-
 def report(passed: bool, text: str) -> bool:
     print(f"{'PASS' if passed else 'FAIL'}  {text}")
     return passed
@@ -152,7 +111,7 @@ def main() -> int:
                           f"{OTHER_SENSOR}'s topic: connected={connected}, "
                           f"acknowledged={acknowledged}, stored={stored}"))
 
-    device = Device(endpoint, OTHER_SENSOR)
+    device = Device(endpoint, OTHER_SENSOR, cert_name=SENSOR)
     accepted = device.accepted
     device.close()
     results.append(report(not accepted, f"client ID {OTHER_SENSOR}: accepted={accepted}"))
