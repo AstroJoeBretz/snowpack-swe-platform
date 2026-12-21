@@ -6,6 +6,7 @@ from pathlib import Path
 from ml.formulas import pistocchi_density, sturm_density, jonas_density
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "clean_data_for_analysis.parquet"
+STATIONS_PATH = Path(__file__).resolve().parent.parent / "simulator" / "stations.csv"
 
 
 def load_data(filename: Path = DATA_PATH) -> pd.DataFrame:
@@ -21,16 +22,23 @@ def filter_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df[mask]
 
 
-def split_data_by_site(df: pd.DataFrame, random_seed: int = 2) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def load_demo_sites(filename: Path = STATIONS_PATH) -> set[str]:
+    """Return the sites that play the demo sensors, which the model must never learn from"""
+    return set(pd.read_csv(filename)["site"])
+
+
+def split_data_by_site(df: pd.DataFrame, random_seed: int = 2, demo_sites: set[str] = frozenset()) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Split data by site - train:tune:test = 70:10:20
-    Data is split by site, so a site is only present in a single split (no data leakage)"""
+    Data is split by site, so a site is only present in a single split (no data leakage)
+    Demo sites are then moved to test; every other site stays where the split put it."""
     df_sites = df[["Site", "Snow_Class"]].drop_duplicates("Site")  # Table of sites
     df_sites_train, df_sites_test = train_test_split(df_sites, test_size=0.2, random_state=random_seed, stratify=df_sites["Snow_Class"])
     df_sites_train, df_sites_tune = train_test_split(df_sites_train, test_size=0.125, random_state=random_seed+1, stratify=df_sites_train["Snow_Class"])
 
-    df_train = df[df["Site"].isin(df_sites_train["Site"])]
-    df_tune = df[df["Site"].isin(df_sites_tune["Site"])]
-    df_test = df[df["Site"].isin(df_sites_test["Site"])]
+    is_demo = df["Site"].isin(demo_sites)
+    df_train = df[df["Site"].isin(df_sites_train["Site"]) & ~is_demo]
+    df_tune = df[df["Site"].isin(df_sites_tune["Site"]) & ~is_demo]
+    df_test = df[df["Site"].isin(df_sites_test["Site"]) | is_demo]
 
     return df_train, df_tune, df_test
 
@@ -91,7 +99,7 @@ def main():
     data = filter_rows(data_raw)
     print(f"Rows - raw: {len(data_raw):,}, after filter: {len(data):,}")
 
-    df_train, df_tune, df_test = split_data_by_site(data)
+    df_train, df_tune, df_test = split_data_by_site(data, demo_sites=load_demo_sites())
     print(f"Row count - train : tune : test = {len(df_train):,} : {len(df_tune):,} : {len(df_test):,}")
     print(f"Site count - train : tune : test = {df_train['Site'].nunique()} : {df_tune['Site'].nunique()} : {df_test['Site'].nunique()}")
 

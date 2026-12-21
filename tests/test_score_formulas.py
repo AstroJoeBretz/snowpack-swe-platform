@@ -3,7 +3,7 @@ import math
 import pandas as pd
 import pytest
 
-from ml.score_formulas import add_predictions, keep_common_rows, score_methods, split_data_by_site
+from ml.score_formulas import add_predictions, keep_common_rows, load_demo_sites, score_methods, split_data_by_site
 
 
 @pytest.fixture
@@ -51,6 +51,36 @@ def test_same_seed_same_split(small_df, rs):
     assert set(df_train1["Site"]) == set(df_train2["Site"]), "Same seed does not give same train split"
     assert set(df_tune1["Site"]) == set(df_tune2["Site"]), "Same seed does not give same tune split"
     assert set(df_test1["Site"]) == set(df_test2["Site"]), "Same seed does not give same test split"
+
+
+def test_demo_sites_are_only_in_test(small_df):
+    """Demo stations must never be trained or tuned on"""
+    train, tune, _ = split_data_by_site(small_df)
+    # Pick stations that would otherwise be trained and tuned on
+    demo = set(sorted(set(train["Site"]))[:3]) | set(sorted(set(tune["Site"]))[:1])
+
+    new_train, new_tune, new_test = split_data_by_site(small_df, demo_sites=demo)
+    assert not demo & set(new_train["Site"])
+    assert not demo & set(new_tune["Site"])
+    assert demo <= set(new_test["Site"])
+    assert sorted(pd.concat([new_train, new_tune, new_test])["Row"]) == list(range(len(small_df)))
+
+
+def test_demo_sites_do_not_move_other_stations(small_df):
+    """Every other station stays in the group it would have been in"""
+    train, tune, test = split_data_by_site(small_df)
+    demo = {sorted(set(train["Site"]))[0], "999:XX:SNTL"}  # the second is not in the data
+
+    new_train, new_tune, new_test = split_data_by_site(small_df, demo_sites=demo)
+    assert set(new_train["Site"]) == set(train["Site"]) - demo
+    assert set(new_tune["Site"]) == set(tune["Site"])
+    assert set(new_test["Site"]) == set(test["Site"]) | (demo & set(small_df["Site"]))
+
+
+def test_load_demo_sites_reads_the_ten_stations():
+    sites = load_demo_sites()
+    assert len(sites) == 10
+    assert all(site.endswith(":SNTL") for site in sites)
 
 
 @pytest.fixture
