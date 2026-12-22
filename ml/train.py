@@ -15,6 +15,13 @@ ROOT = Path(__file__).resolve().parent.parent
 MAX_TREES = 2000  # early stopping ends training long before this; it is a ceiling, not a target
 PROCESSED_DIR = ROOT / "data" / "processed"
 MODEL_NAME = "Base model"
+DEFAULT_PARAMS = {
+    "n_estimators": MAX_TREES,
+    "learning_rate": 0.05,
+    "num_leaves": 10,
+    "subsample_freq": 1,  # row sampling is on whenever a subsample below 1.0 is asked for
+}
+FIXED_PARAMS = ("objective", "random_state", "deterministic", "force_row_wise")  # set by this module, not by callers
 
 
 def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series) -> None:
@@ -28,23 +35,27 @@ def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series) -> None:
 
 
 def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
-                     X_tune: pd.DataFrame, y_tune: pd.Series, seed: int = 0) -> lgb.LGBMRegressor:
+                     X_tune: pd.DataFrame, y_tune: pd.Series,
+                     seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
     """Train a LightGBM model of snow density on the training data.
 
     The tune data only decides when to stop adding trees, so the model never trains on it.
     X tables must have exactly the BASE_FEATURES columns, in order, and no missing values.
     Snow class is treated as a category. The same data and seed give identical predictions.
+    params change LightGBM's settings from DEFAULT_PARAMS; the seed and the settings that make
+    runs repeatable cannot be changed that way, and trying to raises ValueError.
     """
+    fixed = set(params or {}) & set(FIXED_PARAMS)
+    if fixed:
+        raise ValueError(f"These settings are fixed and cannot be changed: {sorted(fixed)}.")
     _check_inputs("train", X_train, y_train)
     _check_inputs("tune", X_tune, y_tune)
     model = lgb.LGBMRegressor(
         objective="regression",
-        n_estimators=MAX_TREES,
-        learning_rate=0.05,
-        num_leaves=10,
         random_state=seed,
         deterministic=True,
         force_row_wise=True,
+        **{**DEFAULT_PARAMS, **(params or {})},
     )
     model.fit(
         X_train,

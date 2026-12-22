@@ -1,6 +1,6 @@
 """Tests for ml/train.py, checkpoint A: training the Base model on made-up data.
 
-train_base_model(X_train, y_train, X_tune, y_tune, seed=0) -> a fitted lightgbm.LGBMRegressor
+train_base_model(X_train, y_train, X_tune, y_tune, seed=0, params=None) -> a fitted lightgbm.LGBMRegressor
 
 X tables have the BASE_FEATURES columns; y is snow density. The tune set is used only to decide
 when to stop adding trees. The model must treat snow_class as a category, give the same
@@ -11,29 +11,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ml.features import BASE_FEATURES
+from helpers import make_table, rule
 from ml import train
-from ml.train import MODEL_NAME, compare_with_formulas, features_fingerprint, load_or_build_features, train_base_model
-
-
-def make_table(n: int, seed: int) -> pd.DataFrame:
-    """n made-up rows with the model's input columns."""
-    rng = np.random.default_rng(seed)
-    return pd.DataFrame(
-        {
-            "depth_cm": rng.uniform(10, 200, n),
-            "day_of_water_year": rng.integers(1, 367, n),
-            "elevation_m": rng.uniform(500, 3500, n),
-            "snow_class": rng.integers(0, 6, n),
-            "latitude": rng.uniform(35, 55, n),
-            "longitude": rng.uniform(-120, -105, n),
-        }
-    )[list(BASE_FEATURES)]
-
-
-def rule(table: pd.DataFrame) -> pd.Series:
-    """A density that depends only on the day: 0.15 early in the water year, 0.33 at the end."""
-    return 0.15 + 0.0005 * table["day_of_water_year"]
+from ml.features import BASE_FEATURES
+from ml.train import DEFAULT_PARAMS, FIXED_PARAMS, MODEL_NAME, compare_with_formulas, features_fingerprint, load_or_build_features, train_base_model
 
 
 def rmse(truth, predicted) -> float:
@@ -251,3 +232,46 @@ def test_the_fingerprint_changes_when_the_feature_code_changes(tmp_path, monkeyp
     assert features_fingerprint() != before
     (tmp_path / "ml" / "prepare.py").write_text("original", encoding="utf-8")
     assert features_fingerprint() == before
+
+
+# --- settings (params) --------------------------------------------------------
+
+def test_the_default_settings_are_used_when_none_are_given(tables):
+    X_train, y_train, X_tune, y_tune, *_ = tables
+    settings = train_base_model(X_train, y_train, X_tune, y_tune).get_params()
+    for name, value in DEFAULT_PARAMS.items():
+        assert settings[name] == value
+
+
+def test_given_settings_replace_only_those_defaults(tables):
+    X_train, y_train, X_tune, y_tune, *_ = tables
+    settings = train_base_model(X_train, y_train, X_tune, y_tune, params={"num_leaves": 4}).get_params()
+    assert settings["num_leaves"] == 4
+    assert settings["learning_rate"] == DEFAULT_PARAMS["learning_rate"]
+
+
+def test_given_settings_change_the_model(tables):
+    X_train, y_train, X_tune, y_tune, X_fresh, _ = tables
+    noisy = y_train + np.random.default_rng(0).normal(0, 0.02, len(y_train))
+    plain = train_base_model(X_train, noisy, X_tune, y_tune).predict(X_fresh)
+    small = train_base_model(X_train, noisy, X_tune, y_tune, params={"num_leaves": 2}).predict(X_fresh)
+    assert not np.array_equal(plain, small)
+
+
+@pytest.mark.parametrize("name", FIXED_PARAMS)
+def test_fixed_settings_cannot_be_changed(tables, name):
+    X_train, y_train, X_tune, y_tune, *_ = tables
+    with pytest.raises(ValueError):
+        train_base_model(X_train, y_train, X_tune, y_tune, params={name: 1})
+
+
+def test_the_seed_matters_once_rows_are_sampled(tables):
+    X_train, y_train, X_tune, y_tune, X_fresh, _ = tables
+    noisy = y_train + np.random.default_rng(0).normal(0, 0.02, len(y_train))
+    sampled = {"subsample": 0.7}
+
+    def predict(seed):
+        return train_base_model(X_train, noisy, X_tune, y_tune, seed=seed, params=sampled).predict(X_fresh)
+
+    assert np.array_equal(predict(1), predict(1))
+    assert not np.array_equal(predict(1), predict(2))

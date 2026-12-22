@@ -9,6 +9,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "lightgbm",
     "numpy",
+    "optuna>=5.1.0",
     "pandas",
     "pyarrow",
     "scikit-learn",
