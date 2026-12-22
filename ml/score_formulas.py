@@ -37,13 +37,14 @@ def keep_common_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df.dropna(subset=list(METHODS.values()))
 
 
-def score_methods(df: pd.DataFrame) -> pd.DataFrame:
+def score_methods(df: pd.DataFrame, methods: dict[str, str] = METHODS) -> pd.DataFrame:
     """Return one row per method: density RMSE, SWE RMSE, and the share of SWE predictions within 10% of the truth.
 
     Predicted SWE is snow depth times predicted density, in cm.
+    methods maps each method's name to the column holding its predicted density.
     """
     scores = []
-    for method, column in METHODS.items():
+    for method, column in methods.items():
         swe_pred = df["Snow_Depth"] * df[column]
         scores.append(
             {

@@ -1,0 +1,135 @@
+import hashlib
+import time
+from pathlib import Path
+
+import lightgbm as lgb
+import pandas as pd
+from sklearn.metrics import root_mean_squared_error as rmse
+
+from ml.features import BASE_FEATURES
+from ml.prepare import load_coordinates, load_data, load_demo_sites, make_features, prepare_data
+from ml.report import DIMENSIONS, breakdown, format_breakdown
+from ml.score_formulas import METHODS, add_predictions, keep_common_rows, score_methods
+
+ROOT = Path(__file__).resolve().parent.parent
+MAX_TREES = 2000  # early stopping ends training long before this; it is a ceiling, not a target
+PROCESSED_DIR = ROOT / "data" / "processed"
+MODEL_NAME = "Base model"
+
+
+def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series) -> None:
+    """Raise ValueError if X lacks the model's columns, in order, or if X or y has missing values."""
+    if list(X.columns) != list(BASE_FEATURES):
+        raise ValueError(f"X {name} columns must be {list(BASE_FEATURES)}, not {list(X.columns)}.")
+    if X.isna().any().any():
+        raise ValueError(f"Missing values in X {name}.")
+    if y.isna().any():
+        raise ValueError(f"Missing values in y {name}.")
+
+
+def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
+                     X_tune: pd.DataFrame, y_tune: pd.Series, seed: int = 0) -> lgb.LGBMRegressor:
+    """Train a LightGBM model of snow density on the training data.
+
+    The tune data only decides when to stop adding trees, so the model never trains on it.
+    X tables must have exactly the BASE_FEATURES columns, in order, and no missing values.
+    Snow class is treated as a category. The same data and seed give identical predictions.
+    """
+    _check_inputs("train", X_train, y_train)
+    _check_inputs("tune", X_tune, y_tune)
+    model = lgb.LGBMRegressor(
+        objective="regression",
+        n_estimators=MAX_TREES,
+        learning_rate=0.05,
+        num_leaves=10,
+        random_state=seed,
+        deterministic=True,
+        force_row_wise=True,
+    )
+    model.fit(
+        X_train,
+        y_train,
+        eval_X=X_tune,
+        eval_y=y_tune,
+        eval_metric="rmse",
+        callbacks=[
+            lgb.early_stopping(stopping_rounds=50),
+            lgb.log_evaluation(period=50),
+        ],
+        categorical_feature=["snow_class"],
+    )
+    return model
+
+
+def features_fingerprint() -> str:
+    """Return a short code for the feature-building code, so saved features are never used after it changes."""
+    source = b"".join((ROOT / "ml" / name).read_bytes() for name in ("features.py", "prepare.py"))
+    return hashlib.sha1(source).hexdigest()[:8]
+
+
+def load_or_build_features(df: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """Return make_features(df), reading it from path when a saved copy exists for exactly these rows."""
+    if path.exists():
+        saved = pd.read_parquet(path)
+        if list(saved.columns) == list(BASE_FEATURES) and saved.index.equals(df.index):
+            print(f"Features loaded from {path.name}.")
+            return saved
+        print(f"{path.name} does not match these rows; rebuilding it.")
+    features = make_features(df)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    features.to_parquet(path)
+    print(f"Features saved to {path.name}.")
+    return features
+
+
+def predict_rows(df: pd.DataFrame, predictions, mean_density: float) -> pd.DataFrame:
+    """Return every row of df with the model's and the formulas' predicted densities.
+
+    predictions are the model's densities, in the same order as the rows of df. A formula that
+    gives no answer for a row leaves NaN there.
+    """
+    if len(predictions) != len(df):
+        raise ValueError(f"{len(predictions)} predictions for {len(df)} rows.")
+    return add_predictions(df, mean_density).assign(pred_model=list(predictions))
+
+
+def compare_with_formulas(df: pd.DataFrame, predictions, mean_density: float) -> tuple[pd.DataFrame, int]:
+    """Score the model and the formulas on the rows where every one of them gives an answer.
+
+    Return (the score table, the number of rows scored).
+    """
+    common = keep_common_rows(predict_rows(df, predictions, mean_density))
+    return score_methods(common, {**METHODS, MODEL_NAME: "pred_model"}), len(common)
+
+
+def main():
+    # The test group is never touched here: it is kept for the final score.
+    df_train, df_tune, _ = prepare_data(load_data(), load_coordinates(), load_demo_sites())
+    fingerprint = features_fingerprint()
+    X_train = load_or_build_features(df_train, PROCESSED_DIR / f"train-{fingerprint}.parquet")
+    X_tune = load_or_build_features(df_tune, PROCESSED_DIR / f"tune-{fingerprint}.parquet")
+
+    started = time.perf_counter()
+    model = train_base_model(X_train, df_train["Snow_Density"], X_tune, df_tune["Snow_Density"])
+    seconds = time.perf_counter() - started
+    print(f"\nTrained in {seconds:.0f} s: best iteration {model.best_iteration_} of at most {MAX_TREES} trees.")
+
+    predictions = model.predict(X_tune)
+    every_row = predict_rows(df_tune, predictions, df_train["Snow_Density"].mean())
+    common = keep_common_rows(every_row)
+    table = score_methods(common, {**METHODS, MODEL_NAME: "pred_model"})
+    print(f"Tune group, {len(common):,} of {len(df_tune):,} rows where every method gives an answer:\n")
+    print(table.to_string(index=False, formatters={
+        "Density RMSE": "{:.3f}".format,
+        "SWE RMSE (cm)": "{:.1f}".format,
+        "SWE within 10%": "{:.0%}".format,
+    }))
+    print(f"\nAll {len(every_row):,} tune rows, model alone: density RMSE "
+          f"{rmse(every_row['Snow_Density'], every_row['pred_model']):.3f}")
+    for dimension in DIMENSIONS:
+        print(f"\nBy {dimension.lower()}, all rows (Jonas is scored only where it answers):\n")
+        print(format_breakdown(breakdown(every_row, dimension)))
+
+
+if __name__ == "__main__":
+    main()
