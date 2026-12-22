@@ -1,5 +1,9 @@
 """Tests for ml/prepare.py: getting the dataset ready for the model.
 
+filter_rows(df) -> only rows with depth over 5 cm, SWE over 3 cm and density from 0.05 to 0.6.
+split_data_by_site(df, random_seed, demo_sites) -> (train, tune, test), split by station.
+prepare_data(df_raw, coordinates, demo_sites) -> (train, tune, test) after filtering and adding coordinates.
+
 add_coordinates(df, coordinates) -> df with latitude and longitude added; stations without
                                     coordinates are dropped. Row order and index are kept.
 make_features(df) -> table of exactly the BASE_FEATURES columns, same index as df.
@@ -11,7 +15,16 @@ import pandas as pd
 import pytest
 
 from ml.features import BASE_FEATURES, SNOW_CLASSES, base_features
-from ml.prepare import COORDINATES_PATH, add_coordinates, load_coordinates, make_features
+from ml.prepare import (
+    COORDINATES_PATH,
+    add_coordinates,
+    filter_rows,
+    load_coordinates,
+    load_demo_sites,
+    make_features,
+    prepare_data,
+    split_data_by_site,
+)
 
 
 @pytest.fixture
@@ -171,3 +184,152 @@ def test_a_missing_date_stops_the_whole_table(located):
     located.loc[20, "Date"] = pd.NaT
     with pytest.raises(TypeError):
         make_features(located)
+
+
+# --- filter_rows --------------------------------------------------------------
+
+def rows_with(depth=50.0, swe=10.0, density=0.2) -> pd.DataFrame:
+    return pd.DataFrame({"Snow_Depth": [depth], "SWE": [swe], "Snow_Density": [density]})
+
+
+@pytest.mark.parametrize(
+    "kwargs, kept",
+    [
+        ({}, True),
+        ({"depth": 5.0}, False),  # must be over 5
+        ({"depth": 5.01}, True),
+        ({"swe": 3.0}, False),  # must be over 3
+        ({"swe": 3.01}, True),
+        ({"density": 0.05}, True),  # 0.05 to 0.6 inclusive
+        ({"density": 0.04}, False),
+        ({"density": 0.6}, True),
+        ({"density": 0.61}, False),
+    ],
+)
+def test_filter_rows_boundaries(kwargs, kept):
+    assert len(filter_rows(rows_with(**kwargs))) == int(kept)
+
+
+def test_filter_rows_keeps_the_index_and_other_rows():
+    df = pd.concat([rows_with(), rows_with(depth=1.0), rows_with()], ignore_index=True)
+    assert list(filter_rows(df).index) == [0, 2]
+
+
+# --- split_data_by_site -------------------------------------------------------
+
+@pytest.fixture
+def small_df() -> pd.DataFrame:
+    """40 made-up stations with 3 rows each: 20 Alpine, 12 Taiga, 8 Maritime.
+
+    Every class has enough stations for the stratified split to work.
+    The "Row" column numbers the rows 0 to 119, so a test can tell whether a row was lost or repeated.
+    """
+    station_classes = ["Alpine"] * 20 + ["Taiga"] * 12 + ["Maritime"] * 8
+    rows = []
+    for number, snow_class in enumerate(station_classes):
+        for day in range(3):
+            rows.append(
+                {
+                    "Site": f"{number}:XX:SNTL",
+                    "Snow_Class": snow_class,
+                    "Date": pd.Timestamp("2020-01-01") + pd.Timedelta(days=day),
+                    "Snow_Depth": 50.0 + day,
+                    "SWE": 10.0 + day,
+                    "Snow_Density": (10.0 + day) / (50.0 + day),
+                }
+            )
+    df = pd.DataFrame(rows)
+    df["Row"] = range(len(df))
+    return df
+
+
+def test_no_site_in_two_groups(small_df):
+    """Test if any Site is in two groups"""
+    df_train, df_tune, df_test = split_data_by_site(small_df)
+    assert not df_tune["Site"].isin(df_train["Site"]).any(), "Found overlapping Sites: train & tune"
+    assert not df_test["Site"].isin(df_train["Site"]).any(), "Found overlapping Sites: train & test"
+    assert not df_tune["Site"].isin(df_test["Site"]).any(), "Found overlapping Sites: tune & test"
+    assert len(df_train) + len(df_tune) + len(df_test) == len(small_df), "Split does not conserve row count"
+    combined_idx = df_train.index.union(df_tune.index).union(df_test.index)
+    assert combined_idx.equals(small_df.index)
+
+
+@pytest.mark.parametrize("rs", [1, 2, 3])
+def test_same_seed_same_split(small_df, rs):
+    """Test that the same seed gives the same split"""
+    df_train1, df_tune1, df_test1 = split_data_by_site(small_df, random_seed=rs)
+    df_train2, df_tune2, df_test2 = split_data_by_site(small_df, random_seed=rs)
+    assert set(df_train1["Site"]) == set(df_train2["Site"]), "Same seed does not give same train split"
+    assert set(df_tune1["Site"]) == set(df_tune2["Site"]), "Same seed does not give same tune split"
+    assert set(df_test1["Site"]) == set(df_test2["Site"]), "Same seed does not give same test split"
+
+
+def test_demo_sites_are_only_in_test(small_df):
+    """Demo stations must never be trained or tuned on"""
+    train, tune, _ = split_data_by_site(small_df)
+    # Pick stations that would otherwise be trained and tuned on
+    demo = set(sorted(set(train["Site"]))[:3]) | set(sorted(set(tune["Site"]))[:1])
+
+    new_train, new_tune, new_test = split_data_by_site(small_df, demo_sites=demo)
+    assert not demo & set(new_train["Site"])
+    assert not demo & set(new_tune["Site"])
+    assert demo <= set(new_test["Site"])
+    assert sorted(pd.concat([new_train, new_tune, new_test])["Row"]) == list(range(len(small_df)))
+
+
+def test_demo_sites_do_not_move_other_stations(small_df):
+    """Every other station stays in the group it would have been in"""
+    train, tune, test = split_data_by_site(small_df)
+    demo = {sorted(set(train["Site"]))[0], "999:XX:SNTL"}  # the second is not in the data
+
+    new_train, new_tune, new_test = split_data_by_site(small_df, demo_sites=demo)
+    assert set(new_train["Site"]) == set(train["Site"]) - demo
+    assert set(new_tune["Site"]) == set(tune["Site"])
+    assert set(new_test["Site"]) == set(test["Site"]) | (demo & set(small_df["Site"]))
+
+
+def test_load_demo_sites_reads_the_ten_stations():
+    sites = load_demo_sites()
+    assert len(sites) == 10
+    assert all(site.endswith(":SNTL") for site in sites)
+
+
+# --- prepare_data -------------------------------------------------------------
+
+@pytest.fixture
+def all_coordinates(small_df) -> pd.DataFrame:
+    sites = sorted(small_df["Site"].unique())
+    return pd.DataFrame({"site": sites, "latitude": 45.0, "longitude": -110.0})
+
+
+def test_prepare_data_keeps_every_good_row_once(small_df, all_coordinates):
+    train, tune, test = prepare_data(small_df, all_coordinates, set())
+    assert sorted(pd.concat([train, tune, test])["Row"]) == list(small_df["Row"])
+    assert {"latitude", "longitude"} <= set(train.columns)
+
+
+def test_prepare_data_drops_filtered_rows_and_stations_without_coordinates(small_df, all_coordinates):
+    small_df.loc[0, "Snow_Depth"] = 1.0  # fails the depth filter
+    unlocated = "5:XX:SNTL"
+    coordinates = all_coordinates[all_coordinates["site"] != unlocated]
+
+    result = pd.concat(prepare_data(small_df, coordinates, set()))
+    assert 0 not in set(result["Row"])
+    assert unlocated not in set(result["Site"])
+    expected = small_df[(small_df["Row"] != 0) & (small_df["Site"] != unlocated)]
+    assert sorted(result["Row"]) == sorted(expected["Row"])
+
+
+def test_prepare_data_puts_demo_sites_in_test(small_df, all_coordinates):
+    demo = {"0:XX:SNTL", "1:XX:SNTL", "2:XX:SNTL"}
+    train, tune, test = prepare_data(small_df, all_coordinates, demo)
+    assert demo <= set(test["Site"])
+    assert not demo & (set(train["Site"]) | set(tune["Site"]))
+
+
+def test_prepare_data_uses_the_seed(small_df, all_coordinates):
+    first = prepare_data(small_df, all_coordinates, set(), random_seed=1)
+    again = prepare_data(small_df, all_coordinates, set(), random_seed=1)
+    other = prepare_data(small_df, all_coordinates, set(), random_seed=2)
+    assert set(first[2]["Site"]) == set(again[2]["Site"])
+    assert set(first[2]["Site"]) != set(other[2]["Site"])

@@ -30,14 +30,14 @@ The message format is described in [contracts](contracts/README.md). Ten devices
 
 ## Results so far
 
-Three published formulas, and a guess of the average density, tested on 182 SNOTEL stations that were held out by station, including the 10 used as demo sensors. Scores cover the 555,770 test rows (94.1%) where every method gives an answer. RMSE is the typical error; lower is better.
+Three published formulas, and a guess of the average density, tested on 181 SNOTEL stations that were held out by station, including the 10 used as demo sensors. Scores cover the 548,573 test rows (94.3%) where every method gives an answer. RMSE is the typical error; lower is better.
 
 | Method | Density RMSE (g/cm³) | Paper | SWE RMSE (cm) | Paper | SWE within 10% |
 |---|---|---|---|---|---|
-| Average density | 0.089 | 0.089 | 11.2 | 10.0 | 23% |
-| Pistocchi (2016) | 0.097 | 0.096 | 9.8 | 9.6 | 20% |
-| Sturm et al. (2010) | 0.079 | 0.080 | 9.5 | 9.6 | 32% |
-| Jonas et al. (2009) | 0.067 | 0.066 | 7.1 | 6.2 | 40% |
+| Average density | 0.088 | 0.089 | 11.0 | 10.0 | 22% |
+| Pistocchi (2016) | 0.097 | 0.096 | 9.8 | 9.6 | 19% |
+| Sturm et al. (2010) | 0.078 | 0.080 | 8.8 | 9.6 | 32% |
+| Jonas et al. (2009) | 0.066 | 0.066 | 6.9 | 6.2 | 40% |
 
 The paper's station lists are not published, so the test stations differ and the scores are close rather than identical. To reproduce:
 
