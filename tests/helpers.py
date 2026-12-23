@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from ml.features import BASE_FEATURES
+from ml.features import BASE_FEATURES, HISTORY_FEATURES
 
 
 def make_table(n: int, seed: int) -> pd.DataFrame:
@@ -24,3 +24,17 @@ def make_table(n: int, seed: int) -> pd.DataFrame:
 def rule(table: pd.DataFrame) -> pd.Series:
     """A density that depends only on the day: 0.15 early in the water year, 0.33 at the end."""
     return 0.15 + 0.0005 * table["day_of_water_year"]
+
+
+def make_history_table(n: int, seed: int) -> pd.DataFrame:
+    """n made-up rows with the History model's input columns."""
+    rng = np.random.default_rng(seed + 1000)
+    table = make_table(n, seed)
+    table["depth_change_1d"] = rng.uniform(-10, 10, n)
+    table["depth_change_7d"] = rng.uniform(-40, 40, n)
+    return table[list(HISTORY_FEATURES)]
+
+
+def snowfall_rule(table: pd.DataFrame) -> pd.Series:
+    """A density that depends only on the week's change in depth: fresh snow is light, settled snow is heavy."""
+    return 0.30 - 0.003 * table["depth_change_7d"]

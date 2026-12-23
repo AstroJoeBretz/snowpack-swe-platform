@@ -1,14 +1,14 @@
 import argparse
 import hashlib
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import lightgbm as lgb
 import pandas as pd
 from sklearn.metrics import root_mean_squared_error as rmse
 
-from ml.features import BASE_FEATURES
+from ml.features import BASE_FEATURES, HISTORY_FEATURES
 from ml.params import PARAMS_PATH, load_params
 from ml.prepare import load_coordinates, load_data, load_demo_sites, make_features, prepare_data
 from ml.report import DIMENSIONS, breakdown, format_breakdown
@@ -27,23 +27,23 @@ DEFAULT_PARAMS = {
 FIXED_PARAMS = ("objective", "random_state", "deterministic", "force_row_wise")  # set by this module, not by callers
 
 
-def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series) -> None:
+def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series, features: Sequence[str] = BASE_FEATURES) -> None:
     """Raise ValueError if X lacks the model's columns, in order, or if X or y has missing values."""
-    if list(X.columns) != list(BASE_FEATURES):
-        raise ValueError(f"X {name} columns must be {list(BASE_FEATURES)}, not {list(X.columns)}.")
+    if list(X.columns) != list(features):
+        raise ValueError(f"X {name} columns must be {list(features)}, not {list(X.columns)}.")
     if X.isna().any().any():
         raise ValueError(f"Missing values in X {name}.")
     if y.isna().any():
         raise ValueError(f"Missing values in y {name}.")
 
 
-def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
-                     X_tune: pd.DataFrame, y_tune: pd.Series,
-                     seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
-    """Train a LightGBM model of snow density on the training data.
+def _train(features: Sequence[str], X_train: pd.DataFrame, y_train: pd.Series,
+           X_tune: pd.DataFrame, y_tune: pd.Series,
+           seed: int, params: dict | None) -> lgb.LGBMRegressor:
+    """Train a LightGBM model of snow density whose inputs are exactly the columns in features.
 
     The tune data only decides when to stop adding trees, so the model never trains on it.
-    X tables must have exactly the BASE_FEATURES columns, in order, and no missing values.
+    X tables must have exactly those columns, in order, and no missing values.
     Snow class is treated as a category. The same data and seed give identical predictions.
     params change LightGBM's settings from DEFAULT_PARAMS; the seed and the settings that make
     runs repeatable cannot be changed that way, and trying to raises ValueError.
@@ -51,8 +51,8 @@ def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
     fixed = set(params or {}) & set(FIXED_PARAMS)
     if fixed:
         raise ValueError(f"These settings are fixed and cannot be changed: {sorted(fixed)}.")
-    _check_inputs("train", X_train, y_train)
-    _check_inputs("tune", X_tune, y_tune)
+    _check_inputs("train", X_train, y_train, features)
+    _check_inputs("tune", X_tune, y_tune, features)
     model = lgb.LGBMRegressor(
         objective="regression",
         random_state=seed,
@@ -75,21 +75,41 @@ def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
     return model
 
 
+def train_base_model(X_train: pd.DataFrame, y_train: pd.Series,
+                     X_tune: pd.DataFrame, y_tune: pd.Series,
+                     seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
+    """Train the Base model: a LightGBM model of snow density from the BASE_FEATURES columns.
+
+    The tune data only decides when to stop adding trees. See _train for the rest of the rules.
+    """
+    return _train(BASE_FEATURES, X_train, y_train, X_tune, y_tune, seed, params)
+
+
+def train_history_model(X_train: pd.DataFrame, y_train: pd.Series,
+                        X_tune: pd.DataFrame, y_tune: pd.Series,
+                        seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
+    """Train the History model: the same as the Base model, with the HISTORY_FEATURES columns."""
+    return _train(HISTORY_FEATURES, X_train, y_train, X_tune, y_tune, seed, params)
+
+
 def features_fingerprint() -> str:
     """Return a short code for the feature-building code, so saved features are never used after it changes."""
     source = b"".join((ROOT / "ml" / name).read_bytes() for name in ("features.py", "prepare.py"))
     return hashlib.sha1(source).hexdigest()[:8]
 
 
-def load_or_build_features(df: pd.DataFrame, path: Path) -> pd.DataFrame:
-    """Return make_features(df), reading it from path when a saved copy exists for exactly these rows."""
+def load_or_build_features(df: pd.DataFrame, path: Path,
+                           build: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
+                           columns: Sequence[str] = BASE_FEATURES) -> pd.DataFrame:
+    """Return build(df) (make_features if none is given), reading it from path when a saved copy exists
+    for exactly these rows and columns."""
     if path.exists():
         saved = pd.read_parquet(path)
-        if list(saved.columns) == list(BASE_FEATURES) and saved.index.equals(df.index):
+        if list(saved.columns) == list(columns) and saved.index.equals(df.index):
             print(f"Features loaded from {path.name}.")
             return saved
         print(f"{path.name} does not match these rows; rebuilding it.")
-    features = make_features(df)
+    features = (build or make_features)(df)
     path.parent.mkdir(parents=True, exist_ok=True)
     features.to_parquet(path)
     print(f"Features saved to {path.name}.")

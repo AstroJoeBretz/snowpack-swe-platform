@@ -11,10 +11,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from helpers import make_table, rule
+from helpers import make_history_table, make_table, rule, snowfall_rule
 from ml import train
-from ml.features import BASE_FEATURES
-from ml.train import DEFAULT_PARAMS, FIXED_PARAMS, MODEL_NAME, compare_with_formulas, features_fingerprint, load_or_build_features, train_base_model
+from ml.features import BASE_FEATURES, HISTORY_FEATURES
+from ml.train import DEFAULT_PARAMS, FIXED_PARAMS, MODEL_NAME, compare_with_formulas, features_fingerprint, load_or_build_features, train_base_model, train_history_model
 
 
 def rmse(truth, predicted) -> float:
@@ -275,3 +275,58 @@ def test_the_seed_matters_once_rows_are_sampled(tables):
 
     assert np.array_equal(predict(1), predict(1))
     assert not np.array_equal(predict(1), predict(2))
+
+
+# --- History model ------------------------------------------------------------
+
+def test_the_history_model_learns_from_the_change_in_depth():
+    X_train, X_tune, X_fresh = make_history_table(3000, 1), make_history_table(600, 2), make_history_table(600, 3)
+    model = train_history_model(X_train, snowfall_rule(X_train), X_tune, snowfall_rule(X_tune))
+    guess_the_mean = rmse(snowfall_rule(X_fresh), np.full(len(X_fresh), snowfall_rule(X_train).mean()))
+    assert rmse(snowfall_rule(X_fresh), model.predict(X_fresh)) < 0.25 * guess_the_mean
+    assert list(model.booster_.feature_name()) == list(HISTORY_FEATURES)
+
+
+def test_the_base_model_cannot_use_the_change_in_depth():
+    X_train, X_tune, X_fresh = make_history_table(3000, 1), make_history_table(600, 2), make_history_table(600, 3)
+    base = list(BASE_FEATURES)
+    model = train_base_model(X_train[base], snowfall_rule(X_train), X_tune[base], snowfall_rule(X_tune))
+    history = train_history_model(X_train, snowfall_rule(X_train), X_tune, snowfall_rule(X_tune))
+    assert rmse(snowfall_rule(X_fresh), history.predict(X_fresh)) < 0.5 * rmse(snowfall_rule(X_fresh), model.predict(X_fresh[base]))
+
+
+def test_each_model_refuses_the_other_models_table():
+    history_train, history_tune = make_history_table(500, 1), make_history_table(200, 2)
+    base_train, base_tune = make_table(500, 1), make_table(200, 2)
+    with pytest.raises(ValueError, match="columns must be"):
+        train_base_model(history_train, rule(base_train), history_tune, rule(base_tune))
+    with pytest.raises(ValueError, match="columns must be"):
+        train_history_model(base_train, rule(base_train), base_tune, rule(base_tune))
+
+
+def test_the_history_model_refuses_missing_values():
+    X_train, X_tune = make_history_table(500, 1), make_history_table(200, 2)
+    X_train.iloc[3, X_train.columns.get_loc("depth_change_7d")] = np.nan
+    with pytest.raises(ValueError, match="Missing values in X train"):
+        train_history_model(X_train, snowfall_rule(X_train).fillna(0.2), X_tune, snowfall_rule(X_tune))
+
+
+def test_history_features_are_saved_and_read_back_with_their_own_columns(tmp_path):
+    table = make_history_table(50, 1)
+    frame = pd.DataFrame(index=table.index)
+    calls = []
+
+    def build(df):
+        calls.append(len(df))
+        return table.loc[df.index]
+
+    path = tmp_path / "history.parquet"
+    columns = list(HISTORY_FEATURES)
+    first = load_or_build_features(frame, path, build=build, columns=columns)
+    second = load_or_build_features(frame, path, build=build, columns=columns)
+    pd.testing.assert_frame_equal(first, second)
+    assert calls == [50]  # the second call read the saved copy
+    # A copy saved with the Base columns is not a History table, so it is rebuilt
+    table[list(BASE_FEATURES)].to_parquet(path)
+    load_or_build_features(frame, path, build=build, columns=columns)
+    assert calls == [50, 50]

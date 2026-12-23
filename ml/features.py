@@ -1,7 +1,10 @@
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 BASE_FEATURES = ("depth_cm", "day_of_water_year", "elevation_m", "snow_class", "latitude", "longitude")
+# The History model also sees how much the depth changed over these many days (depth now minus depth then).
+HISTORY_DAYS = (1, 7)
+HISTORY_FEATURES = BASE_FEATURES + tuple(f"depth_change_{days}d" for days in HISTORY_DAYS)
 # The model is trained on each class's position in this tuple, so never reorder it: only append.
 SNOW_CLASSES = ("Alpine", "Taiga", "Tundra", "Maritime", "Ephemeral", "Prairie")
 
@@ -55,3 +58,29 @@ def base_features(depth_cm, observed_on, elevation_m, snow_class, latitude, long
         "latitude": _in_range("latitude", latitude, -90, 90),
         "longitude": _in_range("longitude", longitude, -180, 180),
     }
+
+
+class NotEnoughHistory(ValueError):
+    """The earlier depth readings the History model needs are missing, so use the Base model instead."""
+
+
+def history_features(depth_cm, observed_on, elevation_m, snow_class, latitude, longitude, earlier_depths) -> dict:
+    """Return the History model's inputs as a dict keyed by HISTORY_FEATURES.
+
+    earlier_depths maps a plain date to that day's depth in cm. It must hold a reading for every
+    day HISTORY_DAYS reaches back (1 and 7 days before observed_on); other days are ignored, and a
+    missing one raises NotEnoughHistory. A day's reading is the one taken at the station's usual daily
+    time (the training data's is 08:00 UTC), and the caller picks it. Everything base_features
+    rejects is rejected here, and an earlier depth that is negative, NaN or infinite raises ValueError.
+    """
+    features = base_features(depth_cm, observed_on, elevation_m, snow_class, latitude, longitude)
+    if any(isinstance(day, datetime) or not isinstance(day, date) for day in earlier_depths):
+        raise TypeError("earlier_depths must be keyed by plain dates; use .date() on a datetime.")
+    needed = {days: observed_on - timedelta(days=days) for days in HISTORY_DAYS}
+    missing = [day.isoformat() for day in needed.values() if day not in earlier_depths]
+    if missing:
+        raise NotEnoughHistory(f"No depth reading for {', '.join(missing)}.")
+    for days, day in needed.items():
+        before = _in_range(f"depth on {day.isoformat()}", earlier_depths[day], 0, math.inf)
+        features[f"depth_change_{days}d"] = features["depth_cm"] - before
+    return features

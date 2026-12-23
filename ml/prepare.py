@@ -1,11 +1,12 @@
 """Get the dataset ready for the model: add each station's location and build the model's inputs."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-from ml.features import BASE_FEATURES, base_features
+from ml.features import BASE_FEATURES, HISTORY_DAYS, HISTORY_FEATURES, base_features, history_features
 
 DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" / "clean_data_for_analysis.parquet"
 STATIONS_PATH = Path(__file__).resolve().parent.parent / "simulator" / "stations.csv"
@@ -79,6 +80,48 @@ def make_features(df: pd.DataFrame) -> pd.DataFrame:
         in zip(df["Snow_Depth"], df["Date"], df["Elevation"], df["Snow_Class"], df["latitude"], df["longitude"])
     ]
     return pd.DataFrame(rows, index=df.index, columns=list(BASE_FEATURES))
+
+
+def depth_history(df_all: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+    """Return each row of df's station depth from HISTORY_DAYS days earlier, NaN where it has no reading that day.
+
+    Columns are depth_1d_ago and depth_7d_ago, with the index of df. The earlier readings come from
+    df_all, which should hold every reading of the stations (a row filtered out of df may still be
+    the reading a later row needs). A day is the UTC date of the reading's timestamp, as everywhere
+    else. Raise ValueError if df_all has two readings for one station on one day.
+    """
+    by_day = pd.Series(df_all["Snow_Depth"].to_numpy(),
+                       index=pd.MultiIndex.from_arrays([df_all["Site"], df_all["Date"].dt.normalize()]))
+    if by_day.index.duplicated().any():
+        raise ValueError("A station has more than one reading on the same day.")
+    today = df["Date"].dt.normalize()
+    return pd.DataFrame({
+        f"depth_{days}d_ago": by_day.reindex(pd.MultiIndex.from_arrays([df["Site"], today - pd.Timedelta(days=days)])).to_numpy()
+        for days in HISTORY_DAYS
+    }, index=df.index)
+
+
+def rows_with_history(df_all: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+    """Return the rows of df whose station also has a reading on every earlier day the History model needs."""
+    return df[depth_history(df_all, df).notna().all(axis=1).to_numpy()]
+
+
+def make_history_features(df: pd.DataFrame, df_all: pd.DataFrame) -> pd.DataFrame:
+    """Return the History model's inputs: one row per row of df (same index), columns HISTORY_FEATURES.
+
+    Like make_features, every row goes through the function the live Lambda uses. Every row of df
+    must have its earlier readings in df_all (use rows_with_history first); one that does not
+    raises NotEnoughHistory instead of being skipped.
+    """
+    earlier = depth_history(df_all, df)
+    rows = []
+    for position, (depth, when, elevation, snow_class, latitude, longitude) in enumerate(
+            zip(df["Snow_Depth"], df["Date"], df["Elevation"], df["Snow_Class"], df["latitude"], df["longitude"])):
+        day = when.date()
+        depths = {day - timedelta(days=days): earlier.iloc[position, column]
+                  for column, days in enumerate(HISTORY_DAYS) if pd.notna(earlier.iloc[position, column])}
+        rows.append(history_features(depth, day, elevation, snow_class, latitude, longitude, depths))
+    return pd.DataFrame(rows, index=df.index, columns=list(HISTORY_FEATURES))
 
 
 def prepare_data(df_raw: pd.DataFrame, coordinates: pd.DataFrame, demo_sites: set[str],

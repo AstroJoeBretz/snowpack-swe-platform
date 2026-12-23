@@ -14,15 +14,18 @@ import math
 import pandas as pd
 import pytest
 
-from ml.features import BASE_FEATURES, SNOW_CLASSES, base_features
+from ml.features import BASE_FEATURES, HISTORY_FEATURES, SNOW_CLASSES, NotEnoughHistory, base_features, history_features
 from ml.prepare import (
     COORDINATES_PATH,
     add_coordinates,
+    depth_history,
     filter_rows,
     load_coordinates,
     load_demo_sites,
     make_features,
+    make_history_features,
     prepare_data,
+    rows_with_history,
     split_data_by_site,
 )
 
@@ -333,3 +336,133 @@ def test_prepare_data_uses_the_seed(small_df, all_coordinates):
     other = prepare_data(small_df, all_coordinates, set(), random_seed=2)
     assert set(first[2]["Site"]) == set(again[2]["Site"])
     assert set(first[2]["Site"]) != set(other[2]["Site"])
+
+
+# --- depth history ------------------------------------------------------------
+
+@pytest.fixture
+def daily() -> pd.DataFrame:
+    """Station 1 read every day for ten days (Jan 1-10, depth 100, 101, ... 109 cm) except Jan 4, and
+    station 2 on Jan 8 only. Index numbers are 1000 + a row's position, so a lost index shows up."""
+    days = [d for d in range(1, 11) if d != 4]
+    table = pd.DataFrame({
+        "Site": ["1:XX:SNTL"] * len(days) + ["2:XX:SNTL"],
+        "Date": pd.to_datetime([f"2021-01-{d:02d} 08:00" for d in days] + ["2021-01-08 08:00"], utc=True),
+        "Snow_Depth": [99.0 + d for d in days] + [500.0],
+        "Elevation": 2000.0,
+        "Snow_Class": "Alpine",
+        "latitude": 45.0,
+        "longitude": -110.0,
+    })
+    table.index = 1000 + pd.RangeIndex(len(table))
+    return table
+
+
+def test_earlier_depths_come_from_the_same_station_and_the_right_days(daily):
+    result = depth_history(daily, daily)
+    jan8 = daily.index[(daily["Site"] == "1:XX:SNTL") & (daily["Date"].dt.day == 8)][0]
+    assert result.loc[jan8, "depth_1d_ago"] == 106.0  # Jan 7 at station 1, not station 2's 500
+    assert result.loc[jan8, "depth_7d_ago"] == 100.0  # Jan 1
+
+
+def test_a_missing_day_is_nan_not_the_nearest_reading(daily):
+    result = depth_history(daily, daily)
+
+    def row(site, day):
+        return daily.index[(daily["Site"] == site) & (daily["Date"].dt.day == day)][0]
+
+    assert pd.isna(result.loc[row("1:XX:SNTL", 5), "depth_1d_ago"])  # Jan 4 was never read
+    assert result.loc[row("1:XX:SNTL", 10), "depth_7d_ago"] == 102.0  # Jan 3 was
+    assert pd.isna(result.loc[row("2:XX:SNTL", 8), "depth_1d_ago"])  # station 2 has no Jan 7, though station 1 does
+
+
+def test_early_rows_have_no_history(daily):
+    result = depth_history(daily, daily)
+    first = daily.index[daily["Date"].dt.day == 1][0]
+    assert result.loc[first].isna().all()
+
+
+def test_history_table_keeps_the_index_and_order_of_the_rows_asked_for(daily):
+    subset = daily.iloc[[5, 2, 7]]
+    result = depth_history(daily, subset)
+    assert list(result.index) == list(subset.index)
+    assert list(result.columns) == ["depth_1d_ago", "depth_7d_ago"]
+
+
+def test_earlier_readings_can_come_from_rows_that_are_not_asked_for(daily):
+    only_jan8 = daily[(daily["Date"].dt.day == 8) & (daily["Site"] == "1:XX:SNTL")]
+    assert len(only_jan8) == 1
+    result = depth_history(daily, only_jan8)
+    assert result.iloc[0].tolist() == [106.0, 100.0]
+
+
+def test_two_readings_on_one_day_are_an_error(daily):
+    twice = pd.concat([daily, daily.iloc[[0]].assign(Snow_Depth=1.0).set_axis([5000])])
+    with pytest.raises(ValueError, match="more than one reading"):
+        depth_history(twice, daily)
+
+
+def test_a_reading_at_a_different_hour_still_counts_as_that_day(daily):
+    daily.loc[daily["Date"].dt.day == 7, "Date"] += pd.Timedelta(hours=1)  # 09:00 UTC, as in the winter-time data
+    jan8 = daily.index[(daily["Site"] == "1:XX:SNTL") & (daily["Date"].dt.day == 8)][0]
+    assert depth_history(daily, daily).loc[jan8, "depth_1d_ago"] == 106.0
+
+
+def test_rows_with_history_keeps_only_rows_with_every_earlier_reading(daily):
+    kept = rows_with_history(daily, daily)
+    days = sorted(kept.loc[kept["Site"] == "1:XX:SNTL", "Date"].dt.day)
+    assert days == [8, 9, 10]  # Jan 8 needs Jan 7 and 1; Jan 9: 8 and 2; Jan 10: 9 and 3 (all there)
+    assert (kept["Site"] == "1:XX:SNTL").all()
+    assert list(kept.index) == [i for i in daily.index if i in kept.index]  # same order, same index numbers
+
+
+def test_a_missing_reading_a_week_back_removes_the_row(daily):
+    # Jan 4 is missing, so Jan 11 would have lacked its week-ago reading
+    extra = daily.iloc[[8]].assign(Date=pd.to_datetime(["2021-01-11 08:00"], utc=True)).set_axis([2000])
+    both = pd.concat([daily, extra])
+    assert 2000 not in rows_with_history(both, both).index
+
+
+def test_history_features_columns_and_index(daily):
+    rows = rows_with_history(daily, daily)
+    result = make_history_features(rows, daily)
+    assert list(result.columns) == list(HISTORY_FEATURES)
+    assert list(result.index) == list(rows.index)
+    assert not result.isna().any().any()
+
+
+def test_history_features_values(daily):
+    rows = rows_with_history(daily, daily)
+    result = make_history_features(rows, daily)
+    jan8 = rows.index[rows["Date"].dt.day == 8][0]
+    assert result.loc[jan8, "depth_cm"] == 107.0
+    assert result.loc[jan8, "depth_change_1d"] == 1.0
+    assert result.loc[jan8, "depth_change_7d"] == 7.0
+
+
+def test_history_features_match_the_live_function_row_by_row(daily):
+    rows = rows_with_history(daily, daily)
+    result = make_history_features(rows, daily)
+    by_day = {(site, when.date()): depth for site, when, depth in zip(daily["Site"], daily["Date"], daily["Snow_Depth"])}
+    for index, row in rows.iterrows():
+        day = row["Date"].date()
+        earlier = {d: v for (site, d), v in by_day.items() if site == row["Site"]}
+        expected = history_features(row["Snow_Depth"], day, row["Elevation"], row["Snow_Class"],
+                                    row["latitude"], row["longitude"], earlier)
+        assert result.loc[index].to_dict() == expected
+
+
+def test_history_features_start_with_the_base_features(daily):
+    rows = rows_with_history(daily, daily)
+    pd.testing.assert_frame_equal(make_history_features(rows, daily)[list(BASE_FEATURES)], make_features(rows))
+
+
+def test_a_row_without_history_is_an_error_not_a_skip(daily):
+    with pytest.raises(NotEnoughHistory):
+        make_history_features(daily, daily)  # the first rows have no earlier readings
+
+
+def test_history_for_no_rows_is_an_empty_table_with_the_right_columns(daily):
+    empty = daily.iloc[0:0]
+    result = make_history_features(empty, daily)
+    assert result.empty and list(result.columns) == list(HISTORY_FEATURES)
