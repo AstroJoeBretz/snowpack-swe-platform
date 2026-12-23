@@ -1,5 +1,7 @@
+import argparse
 import hashlib
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import lightgbm as lgb
@@ -7,6 +9,7 @@ import pandas as pd
 from sklearn.metrics import root_mean_squared_error as rmse
 
 from ml.features import BASE_FEATURES
+from ml.params import PARAMS_PATH, load_params
 from ml.prepare import load_coordinates, load_data, load_demo_sites, make_features, prepare_data
 from ml.report import DIMENSIONS, breakdown, format_breakdown
 from ml.score_formulas import METHODS, add_predictions, keep_common_rows, score_methods
@@ -113,15 +116,20 @@ def compare_with_formulas(df: pd.DataFrame, predictions, mean_density: float) ->
     return score_methods(common, {**METHODS, MODEL_NAME: "pred_model"}), len(common)
 
 
-def main():
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Train the Base model and score it on the tune stations.")
+    parser.add_argument("--defaults", action="store_true", help=f"ignore the tuned settings in {PARAMS_PATH.name}")
+    args = parser.parse_args(argv)
     # The test group is never touched here: it is kept for the final score.
     df_train, df_tune, _ = prepare_data(load_data(), load_coordinates(), load_demo_sites())
     fingerprint = features_fingerprint()
     X_train = load_or_build_features(df_train, PROCESSED_DIR / f"train-{fingerprint}.parquet")
     X_tune = load_or_build_features(df_tune, PROCESSED_DIR / f"tune-{fingerprint}.parquet")
 
+    params = {} if args.defaults else load_params()
+    print("Using the tuned settings." if params else "Using the default settings.")
     started = time.perf_counter()
-    model = train_base_model(X_train, df_train["Snow_Density"], X_tune, df_tune["Snow_Density"])
+    model = train_base_model(X_train, df_train["Snow_Density"], X_tune, df_tune["Snow_Density"], params=params)
     seconds = time.perf_counter() - started
     print(f"\nTrained in {seconds:.0f} s: best iteration {model.best_iteration_} of at most {MAX_TREES} trees.")
 
@@ -140,7 +148,8 @@ def main():
     for dimension in DIMENSIONS:
         print(f"\nBy {dimension.lower()}, all rows (Jonas is scored only where it answers):\n")
         print(format_breakdown(breakdown(every_row, dimension)))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

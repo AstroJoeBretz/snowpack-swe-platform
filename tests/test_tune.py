@@ -2,7 +2,8 @@
 
 suggest_params(trial) -> dict of settings for one trial
 tune(X_train, y_train, X_tune, y_tune, n_trials, seed=0) -> (best settings, their tune density RMSE)
-save_params(params, path) / load_params(path) -> the best settings as a JSON file; {} if there is none
+keep_if_better(default_score, params, score, path) -> saves params only if score beats the default's; True if saved
+save_params(params, path) / load_params(path) (ml/params.py) -> the best settings as a JSON file; {} if there is none
 """
 
 import json
@@ -12,7 +13,8 @@ import pytest
 
 from helpers import make_table, rule
 from ml.train import train_base_model
-from ml.tune import load_params, save_params, suggest_params, tune
+from ml.params import load_params, save_params
+from ml.tune import keep_if_better, parse_args, suggest_params, tune
 
 SETTINGS = {"num_leaves", "learning_rate", "min_child_samples", "colsample_bytree", "subsample", "reg_lambda"}
 RANGES = {
@@ -137,3 +139,30 @@ def test_the_file_is_plain_readable_json_that_ends_with_a_newline(tmp_path):
     text = (tmp_path / "best.json").read_text(encoding="utf-8")
     assert text.endswith("\n")
     assert list(json.loads(text)) == ["a", "b"]  # sorted, so the file only changes when the settings do
+
+
+# --- keeping only an improvement ----------------------------------------------
+
+def test_better_settings_are_saved(tmp_path):
+    path = tmp_path / "best.json"
+    assert keep_if_better(0.0535, {"num_leaves": 31}, 0.0510, path)
+    assert load_params(path) == {"num_leaves": 31}
+
+
+@pytest.mark.parametrize("score", [0.0535, 0.0600])
+def test_settings_that_are_no_better_are_not_saved(tmp_path, score):
+    path = tmp_path / "best.json"
+    assert not keep_if_better(0.0535, {"num_leaves": 31}, score, path)
+    assert not path.exists()
+
+
+def test_a_poor_search_leaves_earlier_settings_alone(tmp_path):
+    path = tmp_path / "best.json"
+    save_params({"num_leaves": 12}, path)
+    keep_if_better(0.0535, {"num_leaves": 99}, 0.0700, path)
+    assert load_params(path) == {"num_leaves": 12}
+
+
+def test_thirty_trials_unless_told_otherwise():
+    assert parse_args([]).trials == 30
+    assert parse_args(["--trials", "5", "--seed", "3"]).trials == 5
