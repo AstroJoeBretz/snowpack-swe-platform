@@ -20,7 +20,9 @@ dev = [
     "botocore[crt]>=1.43.117",
     "dvc[s3]",
     "hypothesis",
+    "matplotlib>=3.11.2",
     "paho-mqtt>=2.2.0",
+    "pyshp>=3.2.0",
     "pytest",
 ]
 
