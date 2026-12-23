@@ -39,8 +39,11 @@ def _check_inputs(name: str, X: pd.DataFrame, y: pd.Series, features: Sequence[s
 
 def _train(features: Sequence[str], X_train: pd.DataFrame, y_train: pd.Series,
            X_tune: pd.DataFrame, y_tune: pd.Series,
-           seed: int, params: dict | None) -> lgb.LGBMRegressor:
+           seed: int, params: dict | None, quantile: float | None = None) -> lgb.LGBMRegressor:
     """Train a LightGBM model of snow density whose inputs are exactly the columns in features.
+
+    By default it predicts the expected density. With quantile (between 0 and 1) it predicts that
+    quantile of the density instead, such as 0.95 for a density the truth falls below 95% of the time.
 
     The tune data only decides when to stop adding trees, so the model never trains on it.
     X tables must have exactly those columns, in order, and no missing values.
@@ -51,10 +54,13 @@ def _train(features: Sequence[str], X_train: pd.DataFrame, y_train: pd.Series,
     fixed = set(params or {}) & set(FIXED_PARAMS)
     if fixed:
         raise ValueError(f"These settings are fixed and cannot be changed: {sorted(fixed)}.")
+    if quantile is not None and not 0 < quantile < 1:
+        raise ValueError(f"quantile ({quantile}) must be between 0 and 1.")
+    objective = {"objective": "regression"} if quantile is None else {"objective": "quantile", "alpha": quantile}
     _check_inputs("train", X_train, y_train, features)
     _check_inputs("tune", X_tune, y_tune, features)
     model = lgb.LGBMRegressor(
-        objective="regression",
+        **objective,
         random_state=seed,
         deterministic=True,
         force_row_wise=True,
@@ -65,7 +71,7 @@ def _train(features: Sequence[str], X_train: pd.DataFrame, y_train: pd.Series,
         y_train,
         eval_X=X_tune,
         eval_y=y_tune,
-        eval_metric="rmse",
+        eval_metric="rmse" if quantile is None else "quantile",
         callbacks=[
             lgb.early_stopping(stopping_rounds=50),
             lgb.log_evaluation(period=50),
@@ -90,6 +96,13 @@ def train_history_model(X_train: pd.DataFrame, y_train: pd.Series,
                         seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
     """Train the History model: the same as the Base model, with the HISTORY_FEATURES columns."""
     return _train(HISTORY_FEATURES, X_train, y_train, X_tune, y_tune, seed, params)
+
+
+def train_quantile_model(features: Sequence[str], X_train: pd.DataFrame, y_train: pd.Series,
+                         X_tune: pd.DataFrame, y_tune: pd.Series, quantile: float,
+                         seed: int = 0, params: dict | None = None) -> lgb.LGBMRegressor:
+    """Train a model of one quantile of the density (0.05 and 0.95 bound a 90% range), on the columns in features."""
+    return _train(features, X_train, y_train, X_tune, y_tune, seed, params, quantile=quantile)
 
 
 def features_fingerprint() -> str:

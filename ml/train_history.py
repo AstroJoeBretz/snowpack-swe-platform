@@ -80,21 +80,30 @@ def compare_breakdown(rows: pd.DataFrame, dimension: str) -> pd.DataFrame:
     })
 
 
+def load_history_tables(raw: pd.DataFrame, df_train: pd.DataFrame, df_tune: pd.DataFrame
+                        ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return (train rows, tune rows, train inputs, tune inputs) for the rows that have the History model's earlier readings.
+
+    The inputs are saved in data/processed and read back while the code that builds them is unchanged.
+    """
+    train_rows, tune_rows = rows_with_history(raw, df_train), rows_with_history(raw, df_tune)
+    print(f"Rows with a reading 1 and 7 days earlier: train {len(train_rows):,} of {len(df_train):,}, "
+          f"tune {len(tune_rows):,} of {len(df_tune):,}.")
+    fingerprint = features_fingerprint()
+
+    def history(rows: pd.DataFrame, name: str) -> pd.DataFrame:
+        return load_or_build_features(rows, PROCESSED_DIR / f"history-{name}-{fingerprint}.parquet",
+                                      build=lambda part: make_history_features(part, raw), columns=HISTORY_FEATURES)
+    return train_rows, tune_rows, history(train_rows, "train"), history(tune_rows, "tune")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Train the History model and compare it with the Base model on the tune stations.")
     parser.add_argument("--defaults", action="store_true", help=f"ignore the tuned settings in {PARAMS_PATH.name}")
     args = parser.parse_args(argv)
     raw = load_data()
     df_train, df_tune, _ = prepare_data(raw, load_coordinates(), load_demo_sites())
-    train_rows, tune_rows = rows_with_history(raw, df_train), rows_with_history(raw, df_tune)
-    print(f"Rows with a reading 1 and 7 days earlier: train {len(train_rows):,} of {len(df_train):,}, "
-          f"tune {len(tune_rows):,} of {len(df_tune):,}.")
-
-    fingerprint = features_fingerprint()
-    def history(rows: pd.DataFrame, name: str) -> pd.DataFrame:
-        return load_or_build_features(rows, PROCESSED_DIR / f"history-{name}-{fingerprint}.parquet",
-                                      build=lambda part: make_history_features(part, raw), columns=HISTORY_FEATURES)
-    X_train, X_tune = history(train_rows, "train"), history(tune_rows, "tune")
+    train_rows, tune_rows, X_train, X_tune = load_history_tables(raw, df_train, df_tune)
     # The Base model gets the same rows and the same first six inputs, so only the history differs
     base_columns = [column for column in HISTORY_FEATURES if not column.startswith("depth_change")]
     y_train, y_tune = train_rows["Snow_Density"], tune_rows["Snow_Density"]
